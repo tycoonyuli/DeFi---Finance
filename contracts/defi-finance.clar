@@ -14,8 +14,11 @@
 (define-constant collateral-ratio u150) 
 (define-constant interest-rate u10) 
 (define-constant liquidation-threshold u120)
+(define-constant auction-duration u72)
+(define-constant min-bid-increment u1000)
 
 (define-data-var next-loan-id uint u1)
+(define-data-var next-auction-id uint u1)
 
 (define-map loans
   uint
@@ -32,8 +35,31 @@
   }
 )
 
+(define-map auctions
+  uint
+  {
+    loan-id: uint,
+    collateral-amount: uint,
+    min-bid: uint,
+    highest-bid: uint,
+    highest-bidder: (optional principal),
+    start-block: uint,
+    end-block: uint,
+    status: (string-ascii 20),
+    borrower: principal,
+    lender: principal,
+    debt-amount: uint
+  }
+)
+
+(define-map auction-bids
+  { auction-id: uint, bidder: principal }
+  { bid-amount: uint, stacks-block-height: uint }
+)
+
 (define-map user-collateral-balance principal uint)
 (define-map user-stx-balance principal uint)
+(define-map pending-bid-refunds principal uint)
 
 (define-public (deposit-collateral (amount uint))
   (let (
@@ -143,6 +169,8 @@
     (end-block (get end-block loan-data))
     (current-collateral-value (get-collateral-value collateral-amount))
     (liquidation-value (/ (* amount liquidation-threshold) u100))
+    (auction-id (var-get next-auction-id))
+    (min-bid (/ (* (get total-owed loan-data) u80) u100))
   )
     (asserts! (is-eq (get status loan-data) "active") err-loan-not-active)
     (asserts! 
@@ -153,11 +181,25 @@
       err-liquidation-not-allowed
     )
     
-    (map-set loans loan-id (merge loan-data { status: "liquidated" }))
+    (map-set loans loan-id (merge loan-data { status: "in-auction" }))
     
-    (try! (as-contract (stx-transfer? collateral-amount tx-sender lender)))
+    (map-set auctions auction-id {
+      loan-id: loan-id,
+      collateral-amount: collateral-amount,
+      min-bid: min-bid,
+      highest-bid: u0,
+      highest-bidder: none,
+      start-block: stacks-block-height,
+      end-block: (+ stacks-block-height auction-duration),
+      status: "active",
+      borrower: borrower,
+      lender: lender,
+      debt-amount: (get total-owed loan-data)
+    })
     
-    (ok collateral-amount)
+    (var-set next-auction-id (+ auction-id u1))
+    
+    (ok auction-id)
   )
 )
 
@@ -351,6 +393,115 @@
       available-to-withdraw: collateral-balance
     })
   )
+)
+
+(define-public (place-bid (auction-id uint) (bid-amount uint))
+  (let (
+    (auction-data (unwrap! (map-get? auctions auction-id) err-loan-not-found))
+    (current-highest-bid (get highest-bid auction-data))
+    (current-highest-bidder (get highest-bidder auction-data))
+    (min-required-bid (+ current-highest-bid min-bid-increment))
+  )
+    (asserts! (is-eq (get status auction-data) "active") err-loan-not-active)
+    (asserts! (< stacks-block-height (get end-block auction-data)) err-liquidation-not-allowed)
+    (asserts! (>= bid-amount (get min-bid auction-data)) err-insufficient-payment)
+    (asserts! (>= bid-amount min-required-bid) err-insufficient-payment)
+    
+    (try! (stx-transfer? bid-amount tx-sender (as-contract tx-sender)))
+    
+    (match current-highest-bidder
+      previous-bidder
+      (let (
+        (refund-amount (default-to u0 (map-get? pending-bid-refunds previous-bidder)))
+      )
+        (map-set pending-bid-refunds previous-bidder (+ refund-amount current-highest-bid))
+      )
+      true
+    )
+    
+    (map-set auctions auction-id (merge auction-data {
+      highest-bid: bid-amount,
+      highest-bidder: (some tx-sender)
+    }))
+    
+    (map-set auction-bids { auction-id: auction-id, bidder: tx-sender } {
+      bid-amount: bid-amount,
+      stacks-block-height: stacks-block-height
+    })
+    
+    (ok bid-amount)
+  )
+)
+
+(define-public (finalize-auction (auction-id uint))
+  (let (
+    (auction-data (unwrap! (map-get? auctions auction-id) err-loan-not-found))
+    (highest-bid (get highest-bid auction-data))
+    (highest-bidder (get highest-bidder auction-data))
+    (borrower (get borrower auction-data))
+    (lender (get lender auction-data))
+    (debt-amount (get debt-amount auction-data))
+    (collateral-amount (get collateral-amount auction-data))
+    (loan-id (get loan-id auction-data))
+  )
+    (asserts! (is-eq (get status auction-data) "active") err-loan-not-active)
+    (asserts! (>= stacks-block-height (get end-block auction-data)) err-liquidation-not-allowed)
+    
+    (map-set auctions auction-id (merge auction-data { status: "completed" }))
+    
+    (match highest-bidder
+      winner
+      (let (
+        (proceeds-to-lender (if (>= highest-bid debt-amount) debt-amount highest-bid))
+        (surplus-to-borrower (if (> highest-bid debt-amount) (- highest-bid debt-amount) u0))
+      )
+        (try! (as-contract (stx-transfer? collateral-amount tx-sender winner)))
+        (try! (as-contract (stx-transfer? proceeds-to-lender tx-sender lender)))
+        
+        (if (> surplus-to-borrower u0)
+          (try! (as-contract (stx-transfer? surplus-to-borrower tx-sender borrower)))
+          true
+        )
+        
+        (map-set loans loan-id (unwrap! (map-get? loans loan-id) err-loan-not-found))
+        (ok highest-bid)
+      )
+      (begin
+        (try! (as-contract (stx-transfer? collateral-amount tx-sender lender)))
+        (map-set loans loan-id (unwrap! (map-get? loans loan-id) err-loan-not-found))
+        (ok u0)
+      )
+    )
+  )
+)
+
+(define-public (claim-bid-refund)
+  (let (
+    (refund-amount (default-to u0 (map-get? pending-bid-refunds tx-sender)))
+  )
+    (asserts! (> refund-amount u0) err-insufficient-balance)
+    
+    (map-delete pending-bid-refunds tx-sender)
+    (try! (as-contract (stx-transfer? refund-amount tx-sender tx-sender)))
+    
+    (ok refund-amount)
+  )
+)
+
+(define-read-only (get-auction (auction-id uint))
+  (map-get? auctions auction-id)
+)
+
+(define-read-only (get-auction-bid (auction-id uint) (bidder principal))
+  (map-get? auction-bids { auction-id: auction-id, bidder: bidder })
+)
+
+(define-read-only (get-pending-refund (user principal))
+  (default-to u0 (map-get? pending-bid-refunds user))
+)
+
+(define-read-only (get-active-auctions-count)
+  (var-get next-auction-id)
 )
 
 (define-public (force-liquidate (loan-id uint))

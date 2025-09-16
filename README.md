@@ -15,10 +15,11 @@ A decentralized finance smart contract built on Stacks blockchain that enables s
 - Full and partial loan repayments
 - Loan extension capabilities
 
-⚡ **Liquidation System**
-- Automatic liquidation for overdue loans
-- Health ratio monitoring
-- Batch liquidation for multiple loans
+⚡ **Auction-Based Liquidation System**
+- Competitive bidding on liquidated collateral
+- Automatic liquidation triggers auctions instead of direct transfer
+- Better price discovery and borrower protection
+- Automatic bid refund system for outbid participants
 
 📊 **Analytics & Monitoring**
 - User dashboard with collateral and loan info
@@ -63,7 +64,14 @@ clarinet deploy
 (contract-call? .defi-finance get-loan u1)
 ```
 
-### 6. 📊 View User Dashboard
+### 6. 🏛️ Participate in Auctions
+```clarity
+(contract-call? .defi-finance place-bid u1 u600000)
+(contract-call? .defi-finance finalize-auction u1)
+(contract-call? .defi-finance claim-bid-refund)
+```
+
+### 7. 📊 View User Dashboard
 ```clarity
 (contract-call? .defi-finance get-user-dashboard 'SP1ABC...)
 ```
@@ -76,6 +84,8 @@ clarinet deploy
 | 📈 Interest Rate | 10% | Annual interest rate |
 | ⏰ Loan Duration | 144 blocks | Default loan period (~24 hours) |
 | 🚨 Liquidation Threshold | 120% | Health ratio trigger for liquidation |
+| 🏛️ Auction Duration | 72 blocks | Duration for liquidation auctions (~12 hours) |
+| 💰 Min Bid Increment | 1000 | Minimum increase required for new bids |
 
 ## 🔧 Key Functions
 
@@ -88,10 +98,15 @@ clarinet deploy
 - `partial-repayment` - Make partial payments toward loan
 
 ### Advanced Features  
-- `liquidate-loan` - Liquidate overdue/unhealthy loans
+- `liquidate-loan` - Start auction for overdue/unhealthy loans
 - `extend-loan` - Extend loan duration for fee
 - `force-liquidate` - Emergency liquidation when health < threshold
 - `batch-liquidate-overdue-loans` - Bulk liquidation operation
+
+### Auction System
+- `place-bid` - Bid on liquidated collateral in active auctions
+- `finalize-auction` - Complete auction and distribute proceeds
+- `claim-bid-refund` - Claim refunds for outbid amounts
 
 ### Read-Only Functions
 - `get-loan` - Retrieve loan details
@@ -99,6 +114,8 @@ clarinet deploy
 - `get-loan-health` - Calculate loan health ratio
 - `get-platform-stats` - Platform-wide statistics
 - `get-user-dashboard` - Comprehensive user info
+- `get-auction` - View auction details and current bids
+- `get-pending-refund` - Check available bid refunds
 
 ## 🛡️ Security Features
 
@@ -114,8 +131,9 @@ This contract demonstrates key DeFi concepts:
 - **Over-collateralization** for loan security
 - **Health ratios** for risk management  
 - **Interest calculation** and time-based fees
-- **Liquidation mechanisms** for bad debt prevention
+- **Auction-based liquidation** for fair price discovery
 - **Partial payments** and loan extensions
+- **Competitive bidding** and automated refund systems
 
 Perfect for understanding how traditional banking concepts translate to blockchain! 🌐
 
@@ -139,6 +157,15 @@ clarinet check
 4. 💸 User receives 600 STX, owes 660 STX (10% interest)
 5. 💳 User repays 660 STX to close loan
 6. 🔓 Collateral is released back to user
+
+### 🏛️ Auction Example (Liquidation Scenario)
+1. 🚨 Loan becomes eligible for liquidation
+2. 🏛️ Auction starts automatically (72 blocks duration)
+3. 💰 Multiple users bid on the 1000 STX collateral
+4. 🏆 Highest bidder (e.g., 700 STX) wins the auction
+5. 💵 Lender receives 660 STX (covering debt + interest)
+6. 💸 Original borrower receives 40 STX surplus
+7. 🔄 Losing bidders can claim their bid refunds
 
 ## ⚠️ Risk Considerations
 
