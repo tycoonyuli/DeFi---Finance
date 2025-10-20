@@ -60,6 +60,8 @@
 (define-map user-collateral-balance principal uint)
 (define-map user-stx-balance principal uint)
 (define-map pending-bid-refunds principal uint)
+(define-map loan-delegations uint principal)
+(define-map delegation-history { loan-id: uint, delegated-to: principal } { delegated-at-block: uint, revoked-at-block: (optional uint) })
 
 (define-public (deposit-collateral (amount uint))
   (let (
@@ -511,7 +513,96 @@
   )
     (asserts! (is-eq (get status loan-data) "active") err-loan-not-active)
     (asserts! (< current-health liquidation-threshold) err-liquidation-not-allowed)
-    
+
     (liquidate-loan loan-id)
   )
+)
+
+(define-public (delegate-loan (loan-id uint) (delegate-to principal))
+  (let (
+    (loan-data (unwrap! (map-get? loans loan-id) err-loan-not-found))
+    (borrower (get borrower loan-data))
+    (current-delegation (map-get? loan-delegations loan-id))
+  )
+    (asserts! (is-eq tx-sender borrower) err-unauthorized)
+    (asserts! (is-eq (get status loan-data) "active") err-loan-not-active)
+    (asserts! (not (is-eq delegate-to borrower)) err-invalid-amount)
+
+    (match current-delegation
+      existing-delegate
+      (map-set delegation-history { loan-id: loan-id, delegated-to: existing-delegate } {
+        delegated-at-block: u0,
+        revoked-at-block: (some stacks-block-height)
+      })
+      true
+    )
+
+    (map-set loan-delegations loan-id delegate-to)
+    (map-set delegation-history { loan-id: loan-id, delegated-to: delegate-to } {
+      delegated-at-block: stacks-block-height,
+      revoked-at-block: none
+    })
+
+    (ok delegate-to)
+  )
+)
+
+(define-public (revoke-delegation (loan-id uint))
+  (let (
+    (loan-data (unwrap! (map-get? loans loan-id) err-loan-not-found))
+    (borrower (get borrower loan-data))
+    (current-delegate (map-get? loan-delegations loan-id))
+  )
+    (asserts! (is-eq tx-sender borrower) err-unauthorized)
+    (asserts! (is-some current-delegate) err-invalid-amount)
+
+    (let (
+      (delegate-address (unwrap! current-delegate err-invalid-amount))
+    )
+      (map-set delegation-history { loan-id: loan-id, delegated-to: delegate-address } {
+        delegated-at-block: u0,
+        revoked-at-block: (some stacks-block-height)
+      })
+      (map-delete loan-delegations loan-id)
+      (ok true)
+    )
+  )
+)
+
+(define-public (repay-loan-delegated (loan-id uint) (payment-amount uint))
+  (let (
+    (loan-data (unwrap! (map-get? loans loan-id) err-loan-not-found))
+    (borrower (get borrower loan-data))
+    (lender (get lender loan-data))
+    (total-owed (get total-owed loan-data))
+    (collateral-amount (get collateral-amount loan-data))
+    (delegate (map-get? loan-delegations loan-id))
+  )
+    (asserts! (is-some delegate) err-unauthorized)
+    (asserts! (is-eq tx-sender (unwrap! delegate err-unauthorized)) err-unauthorized)
+    (asserts! (is-eq (get status loan-data) "active") err-loan-not-active)
+    (asserts! (>= payment-amount total-owed) err-insufficient-payment)
+
+    (try! (stx-transfer? total-owed tx-sender lender))
+
+    (map-set loans loan-id (merge loan-data { status: "repaid" }))
+
+    (let (
+      (current-collateral (default-to u0 (map-get? user-collateral-balance borrower)))
+    )
+      (map-set user-collateral-balance borrower (+ current-collateral collateral-amount))
+    )
+
+    (map-delete loan-delegations loan-id)
+
+    (ok total-owed)
+  )
+)
+
+(define-read-only (get-loan-delegate (loan-id uint))
+  (map-get? loan-delegations loan-id)
+)
+
+(define-read-only (is-loan-delegated (loan-id uint))
+  (is-some (map-get? loan-delegations loan-id))
 )
