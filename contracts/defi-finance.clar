@@ -1,3 +1,9 @@
+(define-trait flash-loan-receiver
+  (
+    (execute-operation (uint) (response bool uint))
+  )
+)
+
 (define-constant contract-owner tx-sender)
 
 (define-public (transfer-loan (loan-id uint) (new-borrower principal))
@@ -38,6 +44,7 @@
 (define-constant liquidation-threshold u120)
 (define-constant auction-duration u72)
 (define-constant min-bid-increment u1000)
+(define-constant flash-loan-fee-basis-points u10)
 
 (define-data-var next-loan-id uint u1)
 (define-data-var next-auction-id uint u1)
@@ -627,4 +634,25 @@
 
 (define-read-only (is-loan-delegated (loan-id uint))
   (is-some (map-get? loan-delegations loan-id))
+)
+
+(define-public (flash-loan (amount uint) (borrower <flash-loan-receiver>))
+  (let (
+    (pre-bal (stx-get-balance (as-contract tx-sender)))
+    (fee (/ (* amount flash-loan-fee-basis-points) u10000))
+  )
+    ;; Ensure contract has enough funds
+    (asserts! (<= amount pre-bal) err-insufficient-balance)
+    
+    ;; Transfer loan amount to borrower
+    (try! (as-contract (stx-transfer? amount tx-sender (contract-of borrower))))
+    
+    ;; Execute the operation on the borrower's contract
+    (try! (contract-call? borrower execute-operation amount))
+    
+    ;; Verify the funds have been returned plus the fee
+    (asserts! (>= (stx-get-balance (as-contract tx-sender)) (+ pre-bal fee)) err-insufficient-payment)
+    
+    (ok amount)
+  )
 )
