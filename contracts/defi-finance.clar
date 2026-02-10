@@ -103,6 +103,28 @@
   )
 )
 
+(define-public (repay-with-collateral (loan-id uint))
+  (let (
+    (loan-data (unwrap! (map-get? loans loan-id) err-loan-not-found))
+    (borrower (get borrower loan-data))
+    (lender (get lender loan-data))
+    (total-owed (get total-owed loan-data))
+    (collateral-amount (get collateral-amount loan-data))
+    (borrower-balance (default-to u0 (map-get? user-collateral-balance borrower)))
+  )
+    (asserts! (is-eq tx-sender borrower) err-unauthorized)
+    (asserts! (is-eq (get status loan-data) "active") err-loan-not-active)
+    (asserts! (>= collateral-amount total-owed) err-insufficient-collateral)
+    
+    (try! (as-contract (stx-transfer? total-owed tx-sender lender)))
+    
+    (map-set loans loan-id (merge loan-data { status: "repaid" }))
+    (map-set user-collateral-balance borrower (+ borrower-balance (- collateral-amount total-owed)))
+    
+    (ok total-owed)
+  )
+)
+
 (define-public (withdraw-collateral (amount uint))
   (let (
     (current-balance (default-to u0 (map-get? user-collateral-balance tx-sender)))
